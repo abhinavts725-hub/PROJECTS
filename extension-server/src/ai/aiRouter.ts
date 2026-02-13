@@ -2,11 +2,9 @@ import { Router, type Request, type Response } from "express";
 import { chromium, type Browser, type Page } from "playwright";
 import * as cheerio from "cheerio";
 import NewsArchive, { type INewsArchive } from "../model/news.ts";
-
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
-
 import userSchema from "../model/user.ts";
 import mongoose from "mongoose";
 
@@ -18,7 +16,6 @@ const REQUEST_TIMEOUT = 30000;
 let browserInstance: Browser | null = null;
 
 /* ---------------- BROWSER ---------------- */
-
 async function getBrowser(): Promise<Browser> {
   if (!browserInstance || !browserInstance.isConnected()) {
     console.log("🟦 [BROWSER] Launching Chromium...");
@@ -44,13 +41,13 @@ process.on("SIGINT", async () => {
   if (browserInstance) await browserInstance.close();
   process.exit(0);
 });
+
 process.on("SIGTERM", async () => {
   if (browserInstance) await browserInstance.close();
   process.exit(0);
 });
 
 /* ---------------- HELPERS ---------------- */
-
 function isValidUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -75,6 +72,7 @@ function extractText($: cheerio.CheerioAPI): string {
     const txt = $(sel).first().text();
     if (txt && txt.length > 100) return txt.replace(/\s+/g, " ").trim();
   }
+
   return $("body").text().replace(/\s+/g, " ").trim();
 }
 
@@ -92,7 +90,6 @@ const OutputSchema = z.object({
 });
 
 /* ---------------- ROUTE ---------------- */
-
 AiRouter.get("/url-desc", async (req: Request, res: Response) => {
   console.log("\n\n============================================");
   console.log("🟦 [AI] Incoming Request /url-desc");
@@ -101,7 +98,6 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
 
   /* -------- AUTH: TOKEN CHECK -------- */
   let token = undefined;
-
   const authHeader = req.headers.authorization;
 
   if (authHeader && authHeader.startsWith("Bearer ")) {
@@ -111,22 +107,21 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
   } else {
     console.log("🟧 [AUTH] No Bearer token in header");
   }
-  let user = null;
 
+  let user = null;
   if (token) {
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET!) as {
         id: string;
       };
-
       console.log("🟩 [AUTH] JWT decoded:", decoded);
 
       user = await userSchema.findById(decoded.id).select("_id");
-
       if (!user) {
         console.log("🟥 [AUTH] User not found from token");
       } else {
         console.log("🟩 [AUTH] User authenticated:", user._id);
+
         /* -------- UPDATE USER HISTORY (NO DUPLICATES) -------- */
         let newsId = req.query.id as string | undefined;
         if (user?._id && newsId) {
@@ -180,6 +175,7 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
       console.error("🟥 [ERROR] Missing required 'url' param");
       return res.status(400).json({ error: "Missing url" });
     }
+
     if (!isValidUrl(pageUrl)) {
       console.error("🟥 [ERROR] Invalid URL:", pageUrl);
       return res.status(400).json({ error: "Invalid URL" });
@@ -188,7 +184,6 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
     console.log("🟦 [URL] Processing:", pageUrl);
 
     /* -------- DB CACHE CHECK -------- */
-
     if (newsId) {
       console.log("🟨 [CACHE] Checking MongoDB cache for:", newsId);
       try {
@@ -205,11 +200,10 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
             },
             { new: true }
           );
-
           console.log("🟩 [HISTORY] Added to user history");
         }
-        const existing = await NewsArchive.findById(newsId).lean();
 
+        const existing = await NewsArchive.findById(newsId).lean();
         if (existing?.summary && existing?.bullets && existing?.concise) {
           console.log("🟩 [CACHE HIT] Using cached summary");
           return res.json(existing);
@@ -229,12 +223,12 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
 
     /* -------- FETCH PAGE (PLAYWRIGHT) -------- */
     console.log("🟦 [FETCH] Launching Playwright...");
-
     const browser = await getBrowser();
     page = await browser.newPage({
       userAgent:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
     });
+
     page.setDefaultTimeout(REQUEST_TIMEOUT);
 
     await page.route("**/*", (route) => {
@@ -257,7 +251,6 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
     }
 
     console.log("🟩 [FETCH SUCCESS] Page loaded.");
-    /* -------- ADD TO USER HISTORY -------- */
 
     const html = await page.content();
     await page.close();
@@ -267,8 +260,8 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
     console.log("🟦 [EXTRACT] Extracting article text...");
     const $ = cheerio.load(html);
     let text = extractText($);
-
     console.log("🟦 [EXTRACT] Text length:", text.length);
+
     if (text.length < 50) {
       console.error("🟥 [EXTRACT ERROR] Not enough readable content");
       return res.status(422).json({ error: "Not enough content" });
@@ -279,18 +272,15 @@ AiRouter.get("/url-desc", async (req: Request, res: Response) => {
 
     /* -------- GEMINI SUMMARY -------- */
     console.log("🟦 [GEMINI] Sending text to Gemini for summarization...");
-
     const modelLC = new ChatGoogleGenerativeAI({
       apiKey: process.env.GEMINI_KEY!,
       model: "gemini-2.5-flash",
     }).withStructuredOutput(OutputSchema);
 
     let parsed;
-
     try {
       parsed = await modelLC.invoke(`
 You are a precise AI news reporter. Summarize exactly in this format:
-
 {
   "summary": "",
   "bullets": "",
@@ -299,24 +289,23 @@ You are a precise AI news reporter. Summarize exactly in this format:
 
 RULES:
 - "summary": 1–2 paragraphs
-- "bullets": 4–8 bullets, each starting with "- " and each should end with "\n "
+- "bullets": 4–8 bullets, each starting with "- " and each should end with "\\n "
 - "concise": exactly 5 sentences
 - No extra fields
 
 CONTENT:
-
 ${text}
-`);
+      `);
       console.log("🟩 [GEMINI SUCCESS] Summary generated.");
     } catch (err) {
       console.error("🟥 [GEMINI ERROR] LLM failed:", err);
-
-   
-    }   parsed = {
+      // Only set fallback if the API call failed
+      parsed = {
         summary: "No summary available.",
         bullets: "- No points available.",
         concise: "No concise summary available.",
       };
+    }
 
     /* -------- SAVE TO DB IF ID -------- */
     if (newsId) {
@@ -334,12 +323,10 @@ ${text}
     return res.json(parsed);
   } catch (err) {
     console.error("🟥 [SERVER ERROR]", err);
-
     if (page) {
       console.warn("⚠️ [CLEANUP] Closing stuck Playwright page...");
       await page.close().catch(() => {});
     }
-
     return res.status(500).json({ error: "Internal server error" });
   }
 });
